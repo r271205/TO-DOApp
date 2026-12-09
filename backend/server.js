@@ -24,6 +24,11 @@ app.use(async (req, res, next) => {
   }
 });
 
+// Health check route
+app.get('/', (req, res) => {
+  res.json({ success: true, message: 'Productivity App API is running' });
+});
+
 // Routes
 app.use('/api/auth', require('./routes/auth'));
 app.use('/api/tasks', require('./routes/tasks'));
