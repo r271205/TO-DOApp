@@ -1,60 +1,67 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useMemo } from 'react';
 import { motion } from 'framer-motion';
-import { FiAward, FiLock } from 'react-icons/fi';
+import { useQuery } from '@tanstack/react-query';
+import { FiAward, FiLock, FiCheckCircle } from 'react-icons/fi';
+import { format } from 'date-fns';
 import { badgeService } from '../services/badgeService';
+import { useAuth } from '../context/AuthContext';
+import { queryKeys } from '../lib/queryClient';
 import Card from '../components/ui/Card';
 import Badge from '../components/ui/Badge';
 import CircularProgress from '../components/ui/CircularProgress';
-import toast from 'react-hot-toast';
+
+const RARITY_STYLES = {
+  common: {
+    card: 'from-slate-500/20 to-slate-700/20 border-slate-400/40',
+    glow: '',
+  },
+  rare: {
+    card: 'from-cyan-500/20 to-blue-700/20 border-cyan-400/50',
+    glow: 'shadow-neon-cyan',
+  },
+  epic: {
+    card: 'from-purple-500/25 to-violet-800/25 border-purple-400/60',
+    glow: 'shadow-neon-purple',
+  },
+  legendary: {
+    card: 'from-amber-400/25 to-orange-700/25 border-amber-400/70',
+    glow: 'shadow-[0_0_24px_rgba(245,158,11,0.3)]',
+  },
+  mythic: {
+    card: 'from-rose-500/25 via-purple-600/25 to-cyan-500/25 border-rose-400/70',
+    glow: 'shadow-[0_0_28px_rgba(244,63,94,0.35)]',
+  },
+};
 
 const Badges = () => {
-  const [badges, setBadges] = useState({ earned: [], locked: [] });
-  const [loading, setLoading] = useState(true);
+  const { user } = useAuth();
+  const userId = user?._id || user?.id;
+  const [filterCategory, setFilterCategory] = useState('all');
 
-  useEffect(() => {
-    fetchBadges();
-  }, []);
-
-  const fetchBadges = async () => {
-    try {
+  const {
+    data: badges = { earned: [], locked: [] },
+    isLoading: loading,
+    isError,
+    refetch,
+  } = useQuery({
+    queryKey: queryKeys.badges(userId),
+    queryFn: async () => {
       const response = await badgeService.getUserBadges();
-      setBadges(response.data.badges);
-    } catch (error) {
-      toast.error('Failed to fetch badges');
-    } finally {
-      setLoading(false);
-    }
-  };
+      return response.data.badges || { earned: [], locked: [] };
+    },
+    enabled: Boolean(userId),
+    staleTime: 2 * 60 * 1000,
+  });
 
-  const getRarityColor = (rarity) => {
-    switch (rarity) {
-      case 'common':
-        return 'from-gray-400 to-gray-500';
-      case 'rare':
-        return 'from-blue-400 to-blue-500';
-      case 'epic':
-        return 'from-purple-400 to-purple-500';
-      case 'legendary':
-        return 'from-yellow-400 to-orange-500';
-      default:
-        return 'from-gray-400 to-gray-500';
-    }
-  };
-
-  const getRarityBorder = (rarity) => {
-    switch (rarity) {
-      case 'common':
-        return 'border-gray-400/30';
-      case 'rare':
-        return 'border-blue-400/30';
-      case 'epic':
-        return 'border-purple-400/30';
-      case 'legendary':
-        return 'border-yellow-400/30';
-      default:
-        return 'border-gray-400/30';
-    }
-  };
+  const { earnedFiltered, lockedFiltered, totalCount } = useMemo(() => {
+    const filterByCat = (list) =>
+      filterCategory === 'all' ? list : list.filter((b) => b.category === filterCategory);
+    return {
+      earnedFiltered: filterByCat(badges.earned),
+      lockedFiltered: filterByCat(badges.locked),
+      totalCount: badges.earned.length + badges.locked.length,
+    };
+  }, [badges, filterCategory]);
 
   if (loading) {
     return (
@@ -66,112 +73,155 @@ const Badges = () => {
     );
   }
 
+  if (isError) {
+    return (
+      <Card className="p-8 text-center space-y-3">
+        <p className="text-danger font-semibold">Failed to load achievements</p>
+        <button
+          type="button"
+          onClick={() => refetch()}
+          className="px-4 py-2 rounded-lg bg-primary text-white text-sm font-semibold"
+        >
+          Retry
+        </button>
+      </Card>
+    );
+  }
+
   return (
     <motion.div
       initial={{ opacity: 0 }}
       animate={{ opacity: 1 }}
-      transition={{ duration: 0.5 }}
+      transition={{ duration: 0.35 }}
       className="space-y-6"
     >
-      <div className="flex items-center justify-between">
-        <h1 className="text-3xl font-bold">Badges</h1>
-        <Badge variant="default">
-          {badges.earned.length} / {badges.earned.length + badges.locked.length} Unlocked
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div>
+          <h1 className="text-3xl font-extrabold flex items-center gap-2">
+            <FiAward className="text-warning" />
+            Achievements & Badges
+          </h1>
+          <p className="text-sm text-text-muted">
+            Unlock badges through real streaks, missions, challenges, and focus sessions.
+          </p>
+        </div>
+        <Badge variant="default" size="lg">
+          {badges.earned.length} / {totalCount} Unlocked
         </Badge>
       </div>
 
-      {/* Progress */}
-      <Card className="space-y-4">
-        <div className="flex items-center gap-4">
-          <CircularProgress
-            value={badges.earned.length}
-            max={badges.earned.length + badges.locked.length}
-            size={120}
-            color="#6366F1"
-          >
-            <div className="text-center">
-              <p className="text-2xl font-bold">{badges.earned.length}</p>
-              <p className="text-xs text-gray-400">Unlocked</p>
-            </div>
-          </CircularProgress>
-          <div className="flex-1">
-            <h2 className="text-xl font-bold">Collection Progress</h2>
-            <p className="text-gray-400">
-              Keep completing tasks to unlock more badges!
-            </p>
+      {/* Collection Progress */}
+      <Card className="flex flex-col sm:flex-row items-center gap-6">
+        <CircularProgress
+          value={badges.earned.length}
+          max={totalCount || 1}
+          size={120}
+          color="#8B5CF6"
+        >
+          <div className="text-center">
+            <p className="text-2xl font-extrabold">{badges.earned.length}</p>
+            <p className="text-xs text-text-muted">Unlocked</p>
+          </div>
+        </CircularProgress>
+        <div className="flex-1 text-center sm:text-left space-y-2">
+          <h2 className="text-xl font-bold">Trophy Case Progress</h2>
+          <p className="text-sm text-text-muted">
+            Rarities: Common, Rare, Epic, Legendary, and Mythic. Every unlock grants bonus XP!
+          </p>
+          <div className="flex flex-wrap gap-2 justify-center sm:justify-start pt-1">
+            {['all', 'productivity', 'consistency', 'coding', 'fitness', 'learning', 'reading', 'social', 'seasonal'].map((cat) => (
+              <button
+                key={cat}
+                type="button"
+                onClick={() => setFilterCategory(cat)}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold capitalize transition-colors ${
+                  filterCategory === cat
+                    ? 'bg-primary text-white'
+                    : 'bg-surface text-text-muted hover:text-white border border-white/10'
+                }`}
+              >
+                {cat}
+              </button>
+            ))}
           </div>
         </div>
       </Card>
 
       {/* Earned Badges */}
-      {badges.earned.length > 0 && (
+      {earnedFiltered.length > 0 && (
         <div className="space-y-4">
           <h2 className="text-xl font-bold flex items-center gap-2">
-            <FiAward className="w-6 h-6 text-primary" />
-            Earned Badges
+            <FiCheckCircle className="w-5 h-5 text-success" />
+            Unlocked ({earnedFiltered.length})
           </h2>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-            {badges.earned.map((badge, index) => (
-              <motion.div
-                key={badge._id}
-                initial={{ opacity: 0, scale: 0.9 }}
-                animate={{ opacity: 1, scale: 1 }}
-                transition={{ delay: index * 0.1 }}
-                className={`p-6 rounded-xl border-2 bg-gradient-to-br ${getRarityColor(badge.rarity)} ${getRarityBorder(badge.rarity)} text-white`}
-              >
-                <div className="text-5xl mb-4">{badge.icon}</div>
-                <h3 className="text-xl font-bold mb-2">{badge.name}</h3>
-                <p className="text-sm opacity-90 mb-3">{badge.description}</p>
-                <div className="flex items-center justify-between">
-                  <Badge variant="secondary" size="sm">
-                    {badge.rarity}
-                  </Badge>
-                  {badge.xpReward > 0 && (
-                    <span className="text-sm">+{badge.xpReward} XP</span>
-                  )}
-                </div>
-              </motion.div>
-            ))}
+            {earnedFiltered.map((badge, index) => {
+              const style = RARITY_STYLES[badge.rarity] || RARITY_STYLES.common;
+              return (
+                <motion.div
+                  key={badge._id}
+                  initial={{ opacity: 0, y: 12 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  whileHover={{ y: -4, scale: 1.02 }}
+                  transition={{ delay: index * 0.04 }}
+                  className={`p-6 rounded-2xl border-2 bg-gradient-to-br ${style.card} ${style.glow} space-y-3`}
+                >
+                  <div className="flex items-start justify-between">
+                    <span className="text-5xl drop-shadow">{badge.icon}</span>
+                    <Badge variant="default" size="sm" className="uppercase">
+                      {badge.rarity}
+                    </Badge>
+                  </div>
+                  <div>
+                    <h3 className="text-lg font-extrabold">{badge.name}</h3>
+                    <p className="text-xs text-text-muted mt-1">{badge.description}</p>
+                  </div>
+                  <div className="flex items-center justify-between pt-2 border-t border-white/10 text-xs">
+                    <span className="text-secondary font-semibold">+{badge.xpReward} XP</span>
+                    {badge.unlockedAt && (
+                      <span className="text-text-muted">
+                        Unlocked {format(new Date(badge.unlockedAt), 'MMM d, yyyy')}
+                      </span>
+                    )}
+                  </div>
+                </motion.div>
+              );
+            })}
           </div>
         </div>
       )}
 
       {/* Locked Badges */}
-      {badges.locked.length > 0 && (
+      {lockedFiltered.length > 0 && (
         <div className="space-y-4">
-          <h2 className="text-xl font-bold flex items-center gap-2 text-gray-400">
-            <FiLock className="w-6 h-6" />
-            Locked Badges
+          <h2 className="text-xl font-bold flex items-center gap-2 text-text-muted">
+            <FiLock className="w-5 h-5" />
+            Locked ({lockedFiltered.length})
           </h2>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-            {badges.locked.map((badge, index) => (
+            {lockedFiltered.map((badge) => (
               <Card
                 key={badge._id}
-                className="p-6 opacity-60 grayscale hover:grayscale-0 hover:opacity-100 transition-all duration-300"
+                className="p-6 opacity-65 grayscale hover:grayscale-0 hover:opacity-100 transition-all duration-300 space-y-3"
               >
-                <div className="text-5xl mb-4">{badge.icon}</div>
-                <h3 className="text-xl font-bold mb-2">{badge.name}</h3>
-                <p className="text-sm text-gray-400 mb-3">{badge.description}</p>
-                <div className="flex items-center justify-between">
-                  <Badge variant="secondary" size="sm">
+                <div className="flex items-start justify-between">
+                  <span className="text-5xl">{badge.icon}</span>
+                  <Badge variant="secondary" size="sm" className="uppercase">
                     {badge.rarity}
                   </Badge>
-                  {badge.xpReward > 0 && (
-                    <span className="text-sm text-gray-400">+{badge.xpReward} XP</span>
-                  )}
+                </div>
+                <div>
+                  <h3 className="text-lg font-bold">{badge.name}</h3>
+                  <p className="text-xs text-text-muted mt-1">{badge.description}</p>
+                </div>
+                <div className="flex items-center justify-between pt-2 border-t border-white/10 text-xs text-text-muted">
+                  <span>Reward: +{badge.xpReward} XP</span>
+                  <span className="flex items-center gap-1"><FiLock className="w-3 h-3" /> Locked</span>
                 </div>
               </Card>
             ))}
           </div>
         </div>
-      )}
-
-      {badges.earned.length === 0 && badges.locked.length === 0 && (
-        <Card>
-          <p className="text-center text-gray-400 py-8">
-            No badges available yet. Start completing tasks to earn badges!
-          </p>
-        </Card>
       )}
     </motion.div>
   );

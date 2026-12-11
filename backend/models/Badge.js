@@ -16,7 +16,7 @@ const badgeSchema = new mongoose.Schema({
   },
   category: {
     type: String,
-    enum: ['streak', 'completion', 'special', 'category'],
+    enum: ['streak', 'completion', 'special', 'category', 'consistency', 'productivity', 'coding', 'fitness', 'learning', 'reading', 'social', 'seasonal'],
     default: 'completion',
   },
   requirement: {
@@ -29,7 +29,7 @@ const badgeSchema = new mongoose.Schema({
   },
   rarity: {
     type: String,
-    enum: ['common', 'rare', 'epic', 'legendary'],
+    enum: ['common', 'rare', 'epic', 'legendary', 'mythic'],
     default: 'common',
   },
   xpReward: {

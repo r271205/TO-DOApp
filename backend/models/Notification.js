@@ -8,7 +8,7 @@ const notificationSchema = new mongoose.Schema({
   },
   type: {
     type: String,
-    enum: ['reminder', 'achievement', 'streak', 'challenge', 'system'],
+    enum: ['reminder', 'achievement', 'streak', 'challenge', 'system', 'bump', 'battle', 'boss', 'season', 'friend'],
     default: 'system',
   },
   title: {
@@ -30,5 +30,8 @@ const notificationSchema = new mongoose.Schema({
 }, {
   timestamps: true,
 });
+
+notificationSchema.index({ user: 1, createdAt: -1 });
+notificationSchema.index({ user: 1, read: 1 });
 
 module.exports = mongoose.model('Notification', notificationSchema);

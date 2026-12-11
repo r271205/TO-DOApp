@@ -2,13 +2,16 @@ const Task = require('../models/Task');
 const User = require('../models/User');
 const Activity = require('../models/Activity');
 const Notification = require('../models/Notification');
+const { grantXP, syncUserProgression, formatUserPayload } = require('../utils/awardXP');
+const { checkBadges } = require('../utils/badges');
+const { awardSkillXP } = require('../utils/skills');
 
 // @desc    Get all tasks for a user
 // @route   GET /api/tasks
 // @access  Private
 const getTasks = async (req, res) => {
   try {
-    const { date, status, priority, category, search } = req.query;
+    const { date, status, priority, difficulty, category, search } = req.query;
     const query = { user: req.user.id };
 
     if (date) {
@@ -20,6 +23,7 @@ const getTasks = async (req, res) => {
 
     if (status) query.status = status;
     if (priority) query.priority = priority;
+    if (difficulty) query.difficulty = difficulty;
     if (category) query.category = category;
     if (search) {
       query.$or = [
@@ -29,7 +33,10 @@ const getTasks = async (req, res) => {
       ];
     }
 
-    const tasks = await Task.find(query).sort({ selectedDate: -1, createdAt: -1 });
+    const tasks = await Task.find(query)
+      .select('-attachments')
+      .sort({ order: 1, selectedDate: -1, createdAt: -1 })
+      .lean();
     res.json({ success: true, tasks });
   } catch (error) {
     res.status(500).json({ message: error.message });
@@ -59,27 +66,61 @@ const getTask = async (req, res) => {
 // @access  Private
 const createTask = async (req, res) => {
   try {
-    const taskData = {
-      ...req.body,
+    const {
+      title,
+      description,
+      selectedDate,
+      startTime,
+      endTime,
+      priority,
+      difficulty,
+      category,
+      checklist,
+      tags,
+      estimatedTime,
+      reminder,
+      repeat,
+      notes,
+    } = req.body;
+
+    if (!title || !selectedDate) {
+      return res.status(400).json({ message: 'Title and date are required' });
+    }
+
+    const lastTask = await Task.findOne({ user: req.user.id }).sort({ order: -1 }).select('order');
+    const nextOrder = lastTask ? (lastTask.order || 0) + 1 : 0;
+
+    const task = await Task.create({
       user: req.user.id,
-    };
+      title,
+      description,
+      selectedDate,
+      startTime,
+      endTime,
+      priority,
+      difficulty,
+      category,
+      checklist,
+      tags,
+      estimatedTime,
+      reminder,
+      repeat,
+      notes,
+      order: nextOrder,
+    });
 
-    const task = await Task.create(taskData);
-
-    // Create activity
     await Activity.create({
       user: req.user.id,
       type: 'task_created',
-      description: `Created task: ${task.title}`,
-      metadata: { taskId: task._id },
+      description: `Created mission: ${task.title}`,
+      metadata: { taskId: task._id, difficulty: task.difficulty },
     });
 
-    // Create reminder notification if set
     if (task.reminder) {
       await Notification.create({
         user: req.user.id,
         type: 'reminder',
-        title: 'Task Reminder',
+        title: 'Mission Reminder',
         message: `Reminder for: ${task.title}`,
         relatedTask: task._id,
       });
@@ -104,13 +145,46 @@ const updateTask = async (req, res) => {
       return res.status(401).json({ message: 'Not authorized' });
     }
 
-    const { user: _user, ...updateData } = req.body;
+    // Never allow client to mutate XP/ownership fields directly
+    const {
+      user: _user,
+      xpEarned: _xpEarned,
+      xpAwarded: _xpAwarded,
+      status: _status,
+      completedAt: _completedAt,
+      ...updateData
+    } = req.body;
+
     task = await Task.findByIdAndUpdate(req.params.id, updateData, {
       new: true,
       runValidators: true,
     });
 
     res.json({ success: true, task });
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+};
+
+// @desc    Reorder tasks (drag-and-drop)
+// @route   PUT /api/tasks/reorder
+// @access  Private
+const reorderTasks = async (req, res) => {
+  try {
+    const { orderedIds } = req.body;
+    if (!Array.isArray(orderedIds) || orderedIds.length === 0) {
+      return res.status(400).json({ message: 'orderedIds array is required' });
+    }
+
+    const bulkOps = orderedIds.map((id, index) => ({
+      updateOne: {
+        filter: { _id: id, user: req.user.id },
+        update: { $set: { order: index } },
+      },
+    }));
+
+    await Task.bulkWrite(bulkOps);
+    res.json({ success: true, message: 'Missions reordered' });
   } catch (error) {
     res.status(500).json({ message: error.message });
   }
@@ -131,11 +205,15 @@ const deleteTask = async (req, res) => {
 
     await task.deleteOne();
 
-    // Create activity
+    const user = await User.findById(req.user.id);
+    if (user) {
+      await syncUserProgression(user);
+    }
+
     await Activity.create({
       user: req.user.id,
       type: 'task_deleted',
-      description: `Deleted task: ${task.title}`,
+      description: `Deleted mission: ${task.title}`,
     });
 
     res.json({ success: true, message: 'Task deleted' });
@@ -144,89 +222,125 @@ const deleteTask = async (req, res) => {
   }
 };
 
-// @desc    Complete task
+// @desc    Complete task (atomic guard prevents duplicate XP farming)
 // @route   PUT /api/tasks/:id/complete
 // @access  Private
 const completeTask = async (req, res) => {
   try {
-    const task = await Task.findById(req.params.id);
-    if (!task) {
-      return res.status(404).json({ message: 'Task not found' });
-    }
-    if (task.user.toString() !== req.user.id) {
-      return res.status(401).json({ message: 'Not authorized' });
-    }
+    // Single atomic transition avoids extra findById roundtrip in the happy path
+    const task = await Task.findOneAndUpdate(
+      { _id: req.params.id, user: req.user.id, status: { $ne: 'completed' } },
+      { $set: { status: 'completed', completedAt: new Date() } },
+      { new: true }
+    );
 
-    if (task.status === 'completed') {
+    if (!task) {
+      const existingTask = await Task.findById(req.params.id).select('user status').lean();
+      if (!existingTask) {
+        return res.status(404).json({ message: 'Task not found' });
+      }
+      if (existingTask.user.toString() !== req.user.id) {
+        return res.status(401).json({ message: 'Not authorized' });
+      }
       return res.status(400).json({ message: 'Task already completed' });
     }
 
-    task.status = 'completed';
-    task.completedAt = new Date();
-    const xpEarned = task.calculateXP();
-    task.xpEarned = xpEarned;
-    await task.save();
-
-    // Update user XP and streak
-    const user = await User.findById(req.user.id);
-    user.currentXP += xpEarned;
-    user.totalXP += xpEarned;
-
-    // Level up check
-    while (user.currentXP >= user.currentLevel * 100) {
-      user.currentXP -= user.currentLevel * 100;
-      user.currentLevel += 1;
-
-      await Activity.create({
-        user: req.user.id,
-        type: 'level_up',
-        description: `Reached level ${user.currentLevel}!`,
-        metadata: { level: user.currentLevel },
-      });
-    }
-
-    // Update streak (at most once per day)
+    // Parallel streak window checks
     const todayStart = new Date();
     todayStart.setHours(0, 0, 0, 0);
     const todayEnd = new Date(todayStart);
     todayEnd.setDate(todayEnd.getDate() + 1);
+    const yesterdayStart = new Date(todayStart);
+    yesterdayStart.setDate(yesterdayStart.getDate() - 1);
 
-    const alreadyCompletedToday = await Task.exists({
-      user: req.user.id,
-      status: 'completed',
-      _id: { $ne: task._id },
-      completedAt: { $gte: todayStart, $lt: todayEnd },
-    });
+    const [user, alreadyCompletedToday, completedYesterday, anyOlderCompleted] = await Promise.all([
+      User.findById(req.user.id),
+      Task.exists({
+        user: req.user.id,
+        status: 'completed',
+        _id: { $ne: task._id },
+        completedAt: { $gte: todayStart, $lt: todayEnd },
+      }),
+      Task.exists({
+        user: req.user.id,
+        status: 'completed',
+        completedAt: { $gte: yesterdayStart, $lt: todayStart },
+      }),
+      Task.exists({
+        user: req.user.id,
+        status: 'completed',
+        _id: { $ne: task._id },
+        completedAt: { $lt: yesterdayStart },
+      }),
+    ]);
 
-    if (!alreadyCompletedToday) {
-      user.currentStreak += 1;
+    if (!alreadyCompletedToday && user) {
+      if (completedYesterday || user.currentStreak === 0 || !anyOlderCompleted) {
+        user.currentStreak += 1;
+      } else {
+        user.currentStreak = 1;
+      }
       if (user.currentStreak > user.longestStreak) {
         user.longestStreak = user.currentStreak;
       }
+      await user.save();
     }
 
-    await user.save();
+    // Award XP strictly once per task via xpAwarded flag + XPTransaction unique index
+    let xpAwardedNow = 0;
+    let grantResult = null;
+    if (!task.xpAwarded) {
+      const potentialXP = task.calculateXP();
+      grantResult = await grantXP({
+        userId: req.user.id,
+        amount: potentialXP,
+        sourceType: 'task',
+        sourceId: task._id.toString(),
+        description: `Completed mission: ${task.title}`,
+        metadata: { taskId: task._id, difficulty: task.difficulty, priority: task.priority },
+      });
 
-    // Create activity
-    await Activity.create({
-      user: req.user.id,
-      type: 'task_completed',
-      description: `Completed task: ${task.title}`,
-      metadata: { taskId: task._id, xpEarned },
+      if (grantResult.awarded) {
+        xpAwardedNow = grantResult.amount;
+        task.xpEarned = xpAwardedNow;
+        task.xpAwarded = true;
+        await task.save();
+      }
+    }
+
+    const [, skillResult, newlyUnlockedBadges] = await Promise.all([
+      Activity.create({
+        user: req.user.id,
+        type: 'task_completed',
+        description: `Completed mission: ${task.title}`,
+        metadata: { taskId: task._id, xpEarned: xpAwardedNow, difficulty: task.difficulty },
+      }),
+      xpAwardedNow > 0 ? awardSkillXP(req.user.id, task.category, xpAwardedNow) : Promise.resolve(null),
+      checkBadges(req.user.id),
+    ]);
+
+    const finalUser = await User.findById(req.user.id).populate('badges');
+    const finalProg = (!grantResult || (newlyUnlockedBadges && newlyUnlockedBadges.length > 0))
+      ? await syncUserProgression(finalUser)
+      : grantResult.progression;
+
+    res.json({
+      success: true,
+      task,
+      xpEarned: xpAwardedNow,
+      alreadyAwarded: xpAwardedNow === 0,
+      leveledUp: Boolean(grantResult?.progression?.leveledUp || finalProg?.leveledUp),
+      rankedUp: Boolean(grantResult?.progression?.rankedUp || finalProg?.rankedUp),
+      skillProgress: skillResult?.levelStats || null,
+      newlyUnlockedBadges,
+      user: formatUserPayload(finalUser),
     });
-
-    // Check for badges
-    await checkBadges(req.user.id);
-
-    const updatedUser = await User.findById(req.user.id).select('-password');
-
-    res.json({ success: true, task, user: updatedUser });
   } catch (error) {
     res.status(500).json({ message: error.message });
   }
 };
 
-// @desc    Mark task incomplete
+// @desc    Mark task incomplete (preserves xpAwarded=true to prevent XP farming)
 // @route   PUT /api/tasks/:id/incomplete
 // @access  Private
 const markIncomplete = async (req, res) => {
@@ -239,31 +353,21 @@ const markIncomplete = async (req, res) => {
       return res.status(401).json({ message: 'Not authorized' });
     }
 
-    const wasCompleted = task.status === 'completed';
-    const xpToDeduct = wasCompleted ? (task.xpEarned || 0) : 0;
-
     task.status = 'incomplete';
     task.completedAt = null;
-    task.xpEarned = 0;
     await task.save();
 
-    let updatedUser = null;
-    if (xpToDeduct > 0) {
-      const user = await User.findById(req.user.id).select('-password');
-      if (user) {
-        user.totalXP = Math.max(0, user.totalXP - xpToDeduct);
-        user.currentXP -= xpToDeduct;
-        while (user.currentXP < 0 && user.currentLevel > 1) {
-          user.currentLevel -= 1;
-          user.currentXP += user.currentLevel * 100;
-        }
-        if (user.currentXP < 0) user.currentXP = 0;
-        await user.save();
-        updatedUser = user;
-      }
+    const user = await User.findById(req.user.id).populate('badges');
+    if (user) {
+      await syncUserProgression(user);
+      await user.populate('badges');
     }
 
-    res.json({ success: true, task, user: updatedUser });
+    res.json({
+      success: true,
+      task,
+      user: user ? formatUserPayload(user) : null,
+    });
   } catch (error) {
     res.status(500).json({ message: error.message });
   }
@@ -282,12 +386,13 @@ const getCalendarData = async (req, res) => {
     const tasks = await Task.find({
       user: req.user.id,
       selectedDate: { $gte: startDate, $lte: endDate },
-    });
+    })
+      .select('selectedDate status xpEarned')
+      .lean();
 
     const today = new Date();
     today.setHours(0, 0, 0, 0);
 
-    // Group by date
     const calendarData = {};
     tasks.forEach(task => {
       const dateKey = task.selectedDate.toISOString().split('T')[0];
@@ -297,9 +402,11 @@ const getCalendarData = async (req, res) => {
           completed: 0,
           pending: 0,
           overdue: 0,
+          xpEarned: 0,
         };
       }
       calendarData[dateKey].total += 1;
+      calendarData[dateKey].xpEarned += task.xpEarned || 0;
       if (task.status === 'completed') {
         calendarData[dateKey].completed += 1;
       } else if (task.status === 'pending' && new Date(task.selectedDate) < today) {
@@ -315,113 +422,12 @@ const getCalendarData = async (req, res) => {
   }
 };
 
-// Helper function to check badges
-const checkBadges = async (userId) => {
-  const user = await User.findById(userId).populate('badges');
-  const Badge = require('../models/Badge');
-  const allBadges = await Badge.find();
-
-  const completedTasksList = await Task.find({ user: userId, status: 'completed' });
-  const completedCount = completedTasksList.length;
-
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  const tomorrow = new Date(today);
-  tomorrow.setDate(tomorrow.getDate() + 1);
-  const todayCompletedCount = completedTasksList.filter(
-    t => t.completedAt && t.completedAt >= today && t.completedAt < tomorrow
-  ).length;
-
-  for (const badge of allBadges) {
-    if (user.badges.some(b => b._id.toString() === badge._id.toString())) {
-      continue; // Already earned
-    }
-
-    let earned = false;
-    switch (badge.requirement) {
-      case 'first_task':
-        earned = completedCount >= 1;
-        break;
-      case 'streak_7':
-        earned = user.currentStreak >= 7;
-        break;
-      case 'streak_10':
-        earned = user.currentStreak >= 10;
-        break;
-      case 'streak_30':
-        earned = user.currentStreak >= 30;
-        break;
-      case 'streak_100':
-        earned = user.currentStreak >= 100;
-        break;
-      case 'streak_365':
-        earned = user.currentStreak >= 365;
-        break;
-      case 'tasks_100':
-        earned = completedCount >= 100;
-        break;
-      case 'speed_runner':
-        earned = todayCompletedCount >= 10;
-        break;
-      case 'level_10':
-        earned = user.currentLevel >= 10;
-        break;
-      case 'level_25':
-        earned = user.currentLevel >= 25;
-        break;
-      case 'category_study':
-        earned = completedTasksList.filter(t => t.category === 'study').length >= 50;
-        break;
-      case 'category_coding':
-        earned = completedTasksList.filter(t => t.category === 'coding').length >= 50;
-        break;
-      case 'category_workout':
-        earned = completedTasksList.filter(t => t.category === 'workout' || t.category === 'fitness').length >= 50;
-        break;
-      case 'night_owl':
-        earned = completedTasksList.filter(t => t.completedAt && new Date(t.completedAt).getHours() >= 22).length >= 20;
-        break;
-      case 'early_bird':
-        earned = completedTasksList.filter(t => t.completedAt && new Date(t.completedAt).getHours() < 8).length >= 20;
-        break;
-      default:
-        break;
-    }
-
-    if (earned) {
-      user.badges.push(badge._id);
-      user.currentXP += badge.xpReward;
-      user.totalXP += badge.xpReward;
-
-      while (user.currentXP >= user.currentLevel * 100) {
-        user.currentXP -= user.currentLevel * 100;
-        user.currentLevel += 1;
-      }
-
-      await Activity.create({
-        user: userId,
-        type: 'badge_earned',
-        description: `Earned badge: ${badge.name}`,
-        metadata: { badgeId: badge._id },
-      });
-
-      await Notification.create({
-        user: userId,
-        type: 'achievement',
-        title: 'Badge Earned!',
-        message: `You earned the ${badge.name} badge!`,
-      });
-    }
-  }
-
-  await user.save();
-};
-
 module.exports = {
   getTasks,
   getTask,
   createTask,
   updateTask,
+  reorderTasks,
   deleteTask,
   completeTask,
   markIncomplete,

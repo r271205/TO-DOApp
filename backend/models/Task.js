@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const { getTaskXP } = require('../utils/progression');
 
 const taskSchema = new mongoose.Schema({
   user: {
@@ -31,6 +32,15 @@ const taskSchema = new mongoose.Schema({
     type: String,
     enum: ['low', 'medium', 'high', 'urgent'],
     default: 'medium',
+  },
+  difficulty: {
+    type: String,
+    enum: ['easy', 'medium', 'hard', 'epic'],
+    default: 'medium',
+  },
+  order: {
+    type: Number,
+    default: 0,
   },
   category: {
     type: String,
@@ -81,9 +91,18 @@ const taskSchema = new mongoose.Schema({
     type: Number,
     default: 0,
   },
+  xpAwarded: {
+    type: Boolean,
+    default: false,
+  },
 }, {
   timestamps: true,
 });
+
+// Compound indexes for fast per-user mission, calendar, and analytics queries
+taskSchema.index({ user: 1, order: 1, selectedDate: -1, createdAt: -1 });
+taskSchema.index({ user: 1, status: 1, selectedDate: 1 });
+taskSchema.index({ user: 1, status: 1, completedAt: -1 });
 
 // Calculate checklist progress
 taskSchema.virtual('checklistProgress').get(function() {
@@ -92,15 +111,9 @@ taskSchema.virtual('checklistProgress').get(function() {
   return Math.round((completed / this.checklist.length) * 100);
 });
 
-// Calculate XP based on priority
+// Calculate XP based on task difficulty (with priority fallback for legacy tasks)
 taskSchema.methods.calculateXP = function() {
-  const priorityXP = {
-    low: 5,
-    medium: 10,
-    high: 20,
-    urgent: 30,
-  };
-  return priorityXP[this.priority] || 10;
+  return getTaskXP(this);
 };
 
 module.exports = mongoose.model('Task', taskSchema);

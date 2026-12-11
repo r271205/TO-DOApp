@@ -12,17 +12,17 @@ const Button = ({
   ...props
 }) => {
   const variants = {
-    primary: 'bg-gradient-to-r from-primary to-secondary text-white hover:shadow-lg hover:shadow-primary/25',
-    secondary: 'bg-card border border-white/10 text-white hover:bg-white/5',
+    primary: 'bg-gradient-to-r from-primary to-secondary text-white hover:shadow-neon-purple-sm border border-purple-400/25',
+    secondary: 'bg-card-secondary border border-white/10 text-text-main hover:border-primary/40 hover:bg-white/5',
     danger: 'bg-danger text-white hover:shadow-lg hover:shadow-danger/25',
     success: 'bg-success text-white hover:shadow-lg hover:shadow-success/25',
-    ghost: 'text-gray-400 hover:text-white hover:bg-white/5',
+    ghost: 'text-text-muted hover:text-white hover:bg-white/5',
   };
 
   const sizes = {
-    sm: 'px-3 py-1.5 text-sm',
-    md: 'px-4 py-2 text-base',
-    lg: 'px-6 py-3 text-lg',
+    sm: 'px-3 py-1.5 text-xs',
+    md: 'px-4 py-2 text-sm',
+    lg: 'px-6 py-3 text-base',
   };
 
   return (
@@ -31,10 +31,10 @@ const Button = ({
       whileTap={{ scale: disabled || loading ? 1 : 0.98 }}
       className={`
         inline-flex items-center justify-center gap-2
-        font-medium rounded-lg transition-all duration-200
+        font-semibold rounded-xl transition-all duration-200
         disabled:opacity-50 disabled:cursor-not-allowed
-        ${variants[variant]}
-        ${sizes[size]}
+        ${variants[variant] || variants.primary}
+        ${sizes[size] || sizes.md}
         ${className}
       `}
       disabled={disabled || loading}

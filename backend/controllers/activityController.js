@@ -8,7 +8,8 @@ const getActivities = async (req, res) => {
     const { limit = 20 } = req.query;
     const activities = await Activity.find({ user: req.user.id })
       .sort({ createdAt: -1 })
-      .limit(parseInt(limit));
+      .limit(Math.min(50, Math.max(1, parseInt(limit, 10) || 20)))
+      .lean();
 
     res.json({ success: true, activities });
   } catch (error) {

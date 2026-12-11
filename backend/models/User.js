@@ -7,6 +7,13 @@ const userSchema = new mongoose.Schema({
     required: [true, 'Please provide a name'],
     trim: true,
   },
+  username: {
+    type: String,
+    trim: true,
+    lowercase: true,
+    sparse: true,
+    unique: true,
+  },
   email: {
     type: String,
     required: [true, 'Please provide an email'],
@@ -53,10 +60,51 @@ const userSchema = new mongoose.Schema({
     type: Number,
     default: 0,
   },
+  rank: {
+    type: String,
+    default: 'Bronze',
+  },
+  rating: {
+    type: Number,
+    default: 0,
+  },
+  tasksCompletedCount: {
+    type: Number,
+    default: 0,
+  },
+  focusMinutesTotal: {
+    type: Number,
+    default: 0,
+  },
+  focusSessionsCount: {
+    type: Number,
+    default: 0,
+  },
   badges: [{
     type: mongoose.Schema.Types.ObjectId,
     ref: 'Badge',
   }],
+  unlockedBadges: [{
+    badge: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'Badge',
+    },
+    unlockedAt: {
+      type: Date,
+      default: Date.now,
+    },
+  }],
+  armory: {
+    equippedFrame: { type: String, default: 'frame_default' },
+    equippedBackground: { type: String, default: 'bg_obsidian' },
+    equippedAccessory: { type: String, default: 'acc_none' },
+    equippedTitle: { type: String, default: 'title_beginner' },
+    equippedTheme: { type: String, default: 'theme_neon_purple' },
+    unlockedItems: {
+      type: [String],
+      default: ['frame_default', 'bg_obsidian', 'acc_none', 'title_beginner', 'theme_neon_purple'],
+    },
+  },
   settings: {
     darkMode: {
       type: Boolean,
@@ -70,6 +118,26 @@ const userSchema = new mongoose.Schema({
       type: Boolean,
       default: true,
     },
+    soundEffects: {
+      type: Boolean,
+      default: true,
+    },
+    privacy: {
+      profileVisibility: {
+        type: String,
+        enum: ['public', 'friends', 'private'],
+        default: 'public',
+      },
+      activityVisibility: {
+        type: String,
+        enum: ['public', 'friends', 'private'],
+        default: 'public',
+      },
+      showOnLeaderboard: {
+        type: Boolean,
+        default: true,
+      },
+    },
   },
   joinedDate: {
     type: Date,
@@ -82,6 +150,10 @@ const userSchema = new mongoose.Schema({
 }, {
   timestamps: true,
 });
+
+userSchema.index({ rating: -1, totalXP: -1 });
+userSchema.index({ currentStreak: -1, longestStreak: -1 });
+userSchema.index({ totalXP: -1, currentLevel: -1 });
 
 // Hash password before saving
 userSchema.pre('save', async function(next) {

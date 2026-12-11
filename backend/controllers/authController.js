@@ -3,6 +3,12 @@ const User = require('../models/User');
 const Task = require('../models/Task');
 const Activity = require('../models/Activity');
 const Notification = require('../models/Notification');
+const XPTransaction = require('../models/XPTransaction');
+const ChallengeClaim = require('../models/ChallengeClaim');
+const FocusSession = require('../models/FocusSession');
+const Friendship = require('../models/Friendship');
+const LeaderboardSnapshot = require('../models/LeaderboardSnapshot');
+const { ensureUsername, syncUserProgression, formatUserPayload } = require('../utils/awardXP');
 
 // Generate Token
 const generateToken = (id) => {
@@ -16,24 +22,43 @@ const generateToken = (id) => {
 // @access  Public
 const register = async (req, res) => {
   try {
-    const { name, email, password } = req.body;
+    const { name, email, password, username } = req.body;
 
-    const userExists = await User.findOne({ email });
+    if (!name || !email || !password) {
+      return res.status(400).json({ message: 'Please provide name, email, and password' });
+    }
+
+    const normalizedEmail = email.toLowerCase().trim();
+    const userExists = await User.findOne({ email: normalizedEmail });
     if (userExists) {
       return res.status(400).json({ message: 'User already exists' });
     }
 
-    const user = await User.create({
-      name,
-      email,
-      password,
-    });
+    if (username) {
+      const cleanUsername = username.toLowerCase().trim().replace(/[^a-z0-9_]/g, '');
+      if (cleanUsername.length < 3) {
+        return res.status(400).json({ message: 'Username must be at least 3 alphanumeric characters' });
+      }
+      const usernameTaken = await User.exists({ username: cleanUsername });
+      if (usernameTaken) {
+        return res.status(400).json({ message: 'Username is already taken' });
+      }
+    }
 
-    // Create activity
+    const user = new User({
+      name: name.trim(),
+      email: normalizedEmail,
+      password,
+      ...(username ? { username: username.toLowerCase().trim().replace(/[^a-z0-9_]/g, '') } : {}),
+    });
+    await ensureUsername(user);
+    await user.save();
+    await syncUserProgression(user);
+
     await Activity.create({
       user: user._id,
       type: 'task_created',
-      description: 'Account created',
+      description: 'Joined the arena and created an account',
     });
 
     const token = generateToken(user._id);
@@ -41,21 +66,7 @@ const register = async (req, res) => {
     res.status(201).json({
       success: true,
       token,
-      user: {
-        id: user._id,
-        name: user.name,
-        email: user.email,
-        avatar: user.avatar,
-        bio: user.bio,
-        currentLevel: user.currentLevel,
-        currentXP: user.currentXP,
-        totalXP: user.totalXP,
-        currentStreak: user.currentStreak,
-        longestStreak: user.longestStreak,
-        productivityScore: user.productivityScore,
-        settings: user.settings,
-        joinedDate: user.joinedDate,
-      },
+      user: formatUserPayload(user),
     });
   } catch (error) {
     res.status(500).json({ message: error.message });
@@ -73,7 +84,7 @@ const login = async (req, res) => {
       return res.status(400).json({ message: 'Please provide email and password' });
     }
 
-    const user = await User.findOne({ email }).select('+password');
+    const user = await User.findOne({ email: email.toLowerCase().trim() }).select('+password');
     if (!user) {
       return res.status(401).json({ message: 'Invalid credentials' });
     }
@@ -83,30 +94,15 @@ const login = async (req, res) => {
       return res.status(401).json({ message: 'Invalid credentials' });
     }
 
-    // Update last login
     user.lastLogin = Date.now();
-    await user.save();
+    await syncUserProgression(user);
 
     const token = generateToken(user._id);
 
     res.json({
       success: true,
       token,
-      user: {
-        id: user._id,
-        name: user.name,
-        email: user.email,
-        avatar: user.avatar,
-        bio: user.bio,
-        currentLevel: user.currentLevel,
-        currentXP: user.currentXP,
-        totalXP: user.totalXP,
-        currentStreak: user.currentStreak,
-        longestStreak: user.longestStreak,
-        productivityScore: user.productivityScore,
-        settings: user.settings,
-        joinedDate: user.joinedDate,
-      },
+      user: formatUserPayload(user),
     });
   } catch (error) {
     res.status(500).json({ message: error.message });
@@ -118,28 +114,23 @@ const login = async (req, res) => {
 // @access  Private
 const getMe = async (req, res) => {
   try {
-    const user = await User.findById(req.user.id).populate('badges');
+    const user = await User.findById(req.user.id).populate('badges').lean();
     if (!user) {
       return res.status(404).json({ message: 'User not found' });
     }
+    if (!user.username) {
+      const fullDoc = await User.findById(req.user.id);
+      await syncUserProgression(fullDoc);
+      await fullDoc.populate('badges');
+      return res.json({
+        success: true,
+        user: formatUserPayload(fullDoc),
+      });
+    }
+
     res.json({
       success: true,
-      user: {
-        id: user._id,
-        name: user.name,
-        email: user.email,
-        avatar: user.avatar,
-        bio: user.bio,
-        currentLevel: user.currentLevel,
-        currentXP: user.currentXP,
-        totalXP: user.totalXP,
-        currentStreak: user.currentStreak,
-        longestStreak: user.longestStreak,
-        productivityScore: user.productivityScore,
-        badges: user.badges,
-        settings: user.settings,
-        joinedDate: user.joinedDate,
-      },
+      user: formatUserPayload(user),
     });
   } catch (error) {
     res.status(500).json({ message: error.message });
@@ -151,53 +142,78 @@ const getMe = async (req, res) => {
 // @access  Private
 const updateProfile = async (req, res) => {
   try {
-    const { name, bio, avatar } = req.body;
+    const { name, username, bio, avatar } = req.body;
 
     const user = await User.findById(req.user.id);
     if (!user) {
       return res.status(404).json({ message: 'User not found' });
     }
-    if (name) user.name = name;
-    if (bio !== undefined) user.bio = bio;
-    if (avatar !== undefined) user.avatar = avatar;
+
+    if (name && name.trim()) user.name = name.trim();
+    if (username !== undefined) {
+      const cleanUsername = String(username).toLowerCase().trim().replace(/[^a-z0-9_]/g, '');
+      if (cleanUsername.length < 3 || cleanUsername.length > 24) {
+        return res.status(400).json({ message: 'Username must be 3-24 characters (letters, numbers, underscores)' });
+      }
+      const taken = await User.exists({ username: cleanUsername, _id: { $ne: user._id } });
+      if (taken) {
+        return res.status(400).json({ message: 'Username is already taken' });
+      }
+      user.username = cleanUsername;
+    }
+    if (bio !== undefined) user.bio = String(bio).slice(0, 200);
+    if (avatar !== undefined) user.avatar = String(avatar).trim();
 
     await user.save();
 
     res.json({
       success: true,
-      user: {
-        id: user._id,
-        name: user.name,
-        email: user.email,
-        avatar: user.avatar,
-        bio: user.bio,
-      },
+      user: formatUserPayload(user),
     });
   } catch (error) {
     res.status(500).json({ message: error.message });
   }
 };
 
-// @desc    Update user settings
+// @desc    Update user settings (notifications + privacy)
 // @route   PUT /api/auth/settings
 // @access  Private
 const updateSettings = async (req, res) => {
   try {
-    const { darkMode, notifications, reminders } = req.body;
+    const { darkMode, notifications, reminders, soundEffects, privacy } = req.body;
 
     const user = await User.findById(req.user.id);
     if (!user) {
       return res.status(404).json({ message: 'User not found' });
     }
-    if (darkMode !== undefined) user.settings.darkMode = darkMode;
-    if (notifications !== undefined) user.settings.notifications = notifications;
-    if (reminders !== undefined) user.settings.reminders = reminders;
+
+    if (!user.settings) user.settings = {};
+    if (!user.settings.privacy) user.settings.privacy = {};
+
+    if (darkMode !== undefined) user.settings.darkMode = Boolean(darkMode);
+    if (notifications !== undefined) user.settings.notifications = Boolean(notifications);
+    if (reminders !== undefined) user.settings.reminders = Boolean(reminders);
+    if (soundEffects !== undefined) user.settings.soundEffects = Boolean(soundEffects);
+
+    if (privacy && typeof privacy === 'object') {
+      const validVis = ['public', 'friends', 'private'];
+      if (validVis.includes(privacy.profileVisibility)) {
+        user.settings.privacy.profileVisibility = privacy.profileVisibility;
+      }
+      if (validVis.includes(privacy.activityVisibility)) {
+        user.settings.privacy.activityVisibility = privacy.activityVisibility;
+      }
+      if (privacy.showOnLeaderboard !== undefined) {
+        user.settings.privacy.showOnLeaderboard = Boolean(privacy.showOnLeaderboard);
+      }
+    }
 
     await user.save();
 
     res.json({
       success: true,
       settings: user.settings,
+      user: formatUserPayload(user),
     });
   } catch (error) {
     res.status(500).json({ message: error.message });
@@ -209,10 +225,17 @@ const updateSettings = async (req, res) => {
 // @access  Private
 const deleteAccount = async (req, res) => {
   try {
-    await Task.deleteMany({ user: req.user.id });
-    await Activity.deleteMany({ user: req.user.id });
-    await Notification.deleteMany({ user: req.user.id });
-    await User.findByIdAndDelete(req.user.id);
+    await Promise.all([
+      Task.deleteMany({ user: req.user.id }),
+      Activity.deleteMany({ user: req.user.id }),
+      Notification.deleteMany({ user: req.user.id }),
+      XPTransaction.deleteMany({ user: req.user.id }),
+      ChallengeClaim.deleteMany({ user: req.user.id }),
+      FocusSession.deleteMany({ user: req.user.id }),
+      Friendship.deleteMany({ $or: [{ requester: req.user.id }, { recipient: req.user.id }] }),
+      LeaderboardSnapshot.deleteMany({ user: req.user.id }),
+      User.findByIdAndDelete(req.user.id),
+    ]);
 
     res.json({ success: true, message: 'Account deleted' });
   } catch (error) {

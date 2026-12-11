@@ -7,7 +7,8 @@ const getNotifications = async (req, res) => {
   try {
     const notifications = await Notification.find({ user: req.user.id })
       .sort({ createdAt: -1 })
-      .limit(50);
+      .limit(40)
+      .lean();
 
     res.json({ success: true, notifications });
   } catch (error) {

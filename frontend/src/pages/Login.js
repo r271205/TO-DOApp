@@ -46,8 +46,11 @@ const Login = () => {
       >
         <Card className="space-y-6">
           <div className="text-center">
-            <h1 className="text-3xl font-bold gradient-text mb-2">Welcome Back</h1>
-            <p className="text-gray-400">Sign in to continue your productivity journey</p>
+            <p className="text-xs font-label uppercase tracking-[0.25em] text-accent font-semibold mb-1">
+              LEVELUP • Your Life. Your Game.
+            </p>
+            <h1 className="text-3xl font-extrabold gradient-text mb-2">Welcome Back, Player</h1>
+            <p className="text-text-muted text-sm">Sign in to continue your productivity grind</p>
           </div>
 
           <form onSubmit={handleSubmit} className="space-y-4">

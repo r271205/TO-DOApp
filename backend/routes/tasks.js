@@ -6,6 +6,7 @@ const {
   getTask,
   createTask,
   updateTask,
+  reorderTasks,
   deleteTask,
   completeTask,
   markIncomplete,
@@ -15,6 +16,9 @@ const {
 router.route('/')
   .get(protect, getTasks)
   .post(protect, createTask);
+
+router.route('/reorder')
+  .put(protect, reorderTasks);
 
 router.route('/calendar')
   .get(protect, getCalendarData);

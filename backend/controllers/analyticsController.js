@@ -1,5 +1,8 @@
 const Task = require('../models/Task');
 const User = require('../models/User');
+const XPTransaction = require('../models/XPTransaction');
+const FocusSession = require('../models/FocusSession');
+const { computeLevelFromTotalXP, calculatePlayerRating, getRankInfo } = require('../utils/progression');
 
 // @desc    Get daily analytics
 // @route   GET /api/analytics/daily
@@ -20,7 +23,9 @@ const getDailyAnalytics = async (req, res) => {
     const tasks = await Task.find({
       user: req.user.id,
       selectedDate: { $gte: targetDate, $lt: nextDay },
-    });
+    })
+      .select('status xpEarned')
+      .lean();
 
     const completed = tasks.filter(t => t.status === 'completed').length;
     const pending = tasks.filter(t => t.status === 'pending').length;
@@ -63,7 +68,9 @@ const weeklyAnalytics = async (req, res) => {
     const tasks = await Task.find({
       user: req.user.id,
       selectedDate: { $gte: startDate, $lt: endDate },
-    });
+    })
+      .select('selectedDate status priority xpEarned')
+      .lean();
 
     // Group by day
     const dailyData = [];
@@ -129,7 +136,9 @@ const getMonthlyAnalytics = async (req, res) => {
     const tasks = await Task.find({
       user: req.user.id,
       selectedDate: { $gte: startDate, $lte: endDate },
-    });
+    })
+      .select('category priority status xpEarned')
+      .lean();
 
     // Category distribution
     const categoryDistribution = {};
@@ -186,7 +195,9 @@ const getYearlyAnalytics = async (req, res) => {
     const tasks = await Task.find({
       user: req.user.id,
       selectedDate: { $gte: startDate, $lte: endDate },
-    });
+    })
+      .select('selectedDate status priority xpEarned')
+      .lean();
 
     // Monthly data
     const monthlyData = [];
@@ -250,7 +261,9 @@ const getHeatmapData = async (req, res) => {
       user: req.user.id,
       selectedDate: { $gte: startDate, $lte: endDate },
       status: 'completed',
-    });
+    })
+      .select('selectedDate xpEarned')
+      .lean();
 
     const heatmapData = {};
     tasks.forEach(task => {
@@ -315,8 +328,40 @@ const getProductivityScore = async (req, res) => {
 // @access  Private
 const getAllStats = async (req, res) => {
   try {
-    const user = await User.findById(req.user.id);
-    const tasks = await Task.find({ user: req.user.id });
+    const now = new Date();
+    const dayOfWeek = (now.getDay() + 6) % 7;
+    const weekStart = new Date(now.getFullYear(), now.getMonth(), now.getDate() - dayOfWeek, 0, 0, 0, 0);
+    const fourteenDaysAgo = new Date();
+    fourteenDaysAgo.setDate(fourteenDaysAgo.getDate() - 13);
+    fourteenDaysAgo.setHours(0, 0, 0, 0);
+
+    const [user, tasks, recentTxs, focusSessionsCount, weeklyXPRanking] = await Promise.all([
+      User.findById(req.user.id)
+        .select('currentStreak longestStreak currentLevel currentXP totalXP productivityScore rank rating focusMinutesTotal')
+        .lean(),
+      Task.find({ user: req.user.id })
+        .select('status priority category selectedDate')
+        .lean(),
+      XPTransaction.find({
+        user: req.user.id,
+        createdAt: { $gte: fourteenDaysAgo },
+      })
+        .select('amount createdAt')
+        .lean(),
+      FocusSession.countDocuments({
+        user: req.user.id,
+        mode: { $in: ['pomodoro', 'custom'] },
+      }),
+      XPTransaction.aggregate([
+        { $match: { createdAt: { $gte: weekStart } } },
+        { $group: { _id: '$user', weeklyXP: { $sum: '$amount' } } },
+        { $sort: { weeklyXP: -1 } },
+      ]),
+    ]);
+
+    if (!user) {
+      return res.status(404).json({ message: 'User not found' });
+    }
 
     const totalTasks = tasks.length;
     const completedTasks = tasks.filter(t => t.status === 'completed').length;
@@ -324,16 +369,13 @@ const getAllStats = async (req, res) => {
     const today = new Date();
     today.setHours(0, 0, 0, 0);
     const todayUTC = new Date(Date.UTC(today.getFullYear(), today.getMonth(), today.getDate()));
+    const todayStr = todayUTC.toISOString().split('T')[0];
 
     const overdueTasks = tasks.filter(t =>
       t.status === 'pending' && new Date(t.selectedDate) < todayUTC
     ).length;
 
-    const todayTasks = tasks.filter(t => {
-      const taskDateStr = t.selectedDate.toISOString().split('T')[0];
-      const todayStr = todayUTC.toISOString().split('T')[0];
-      return taskDateStr === todayStr;
-    });
+    const todayTasks = tasks.filter(t => t.selectedDate.toISOString().split('T')[0] === todayStr);
     const todayCompleted = todayTasks.filter(t => t.status === 'completed').length;
     const todayPending = todayTasks.filter(t => t.status === 'pending').length;
 
@@ -347,15 +389,14 @@ const getAllStats = async (req, res) => {
     );
 
     if (user.productivityScore !== productivityScore) {
-      user.productivityScore = productivityScore;
-      await user.save();
+      User.updateOne({ _id: req.user.id }, { $set: { productivityScore } }).catch(() => {});
     }
 
     // Most productive day
     const dayStats = {};
     tasks.forEach(task => {
       if (task.status === 'completed') {
-        const day = task.selectedDate.toLocaleDateString('en-US', { weekday: 'long' });
+        const day = new Date(task.selectedDate).toLocaleDateString('en-US', { weekday: 'long' });
         dayStats[day] = (dayStats[day] || 0) + 1;
       }
     });
@@ -373,6 +414,38 @@ const getAllStats = async (req, res) => {
       }
     });
 
+    const effectiveTotalXP = Math.max(user.totalXP || 0, user.currentXP || 0);
+    const levelInfo = computeLevelFromTotalXP(effectiveTotalXP);
+    const rating = calculatePlayerRating({
+      totalXP: levelInfo.totalXP,
+      completedTasks,
+      currentStreak: user.currentStreak || 0,
+      longestStreak: user.longestStreak || 0,
+      productivityScore,
+    });
+    const rankInfo = getRankInfo(rating);
+
+    const rankIdx = weeklyXPRanking.findIndex((r) => r._id.toString() === req.user.id.toString());
+    const weeklyRank = rankIdx >= 0 ? rankIdx + 1 : null;
+
+    const xpGrowthMap = {};
+    for (let i = 0; i < 14; i++) {
+      const d = new Date(fourteenDaysAgo);
+      d.setDate(fourteenDaysAgo.getDate() + i);
+      const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      xpGrowthMap[key] = 0;
+    }
+    recentTxs.forEach((tx) => {
+      const d = new Date(tx.createdAt);
+      const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      if (xpGrowthMap[key] !== undefined) {
+        xpGrowthMap[key] += tx.amount || 0;
+      }
+    });
+    const xpGrowth = Object.entries(xpGrowthMap).map(([date, xp]) => ({ date, xp }));
+
+    const completionRatePct = totalTasks > 0 ? Math.round((completedTasks / totalTasks) * 100) : 0;
+
     res.json({
       success: true,
       stats: {
@@ -382,15 +455,25 @@ const getAllStats = async (req, res) => {
         overdueTasks,
         todayCompleted,
         todayPending,
+        completionRate: completionRatePct,
         currentStreak: user.currentStreak,
         longestStreak: user.longestStreak,
-        currentLevel: user.currentLevel,
-        currentXP: user.currentXP,
-        totalXP: user.totalXP,
-        productivityScore: user.productivityScore,
+        currentLevel: levelInfo.level,
+        currentXP: levelInfo.currentXP,
+        xpForNextLevel: levelInfo.xpForNextLevel,
+        xpProgressPercent: levelInfo.progressPercent,
+        totalXP: levelInfo.totalXP,
+        productivityScore,
+        rank: rankInfo.currentRank.name,
+        rating,
+        rankInfo,
+        weeklyRank,
+        focusSessionsCount,
+        focusMinutesTotal: user.focusMinutesTotal || 0,
         mostProductiveDay: mostProductiveDay[0],
         mostProductiveDayCount: mostProductiveDay[1],
         categoryStats,
+        xpGrowth,
       },
     });
   } catch (error) {
